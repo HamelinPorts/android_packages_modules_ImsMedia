@@ -193,7 +193,7 @@ public final class AudioSession extends IImsAudioSession.Stub implements IMediaS
 
     @Override
     public void sendDtmf(char digit, int duration) {
-        Log.dc(TAG, "sendDtmf: digit=" + digit + ",duration=" + duration);
+        Log.dc(TAG, "sendDtmf: duration=" + duration);
         Utils.sendMessage(mHandler, CMD_SEND_DTMF, duration, Utils.UNUSED, digit);
     }
 

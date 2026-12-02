@@ -242,7 +242,7 @@ bool AudioStreamGraphRtpTx::sendDtmf(char digit, int duration)
 
     if (pDTMFNode != nullptr && pDTMFNode->GetNodeId() == kNodeIdDtmfEncoder)
     {
-        IMLOGD2("[sendDtmf] %c, duration[%d]", digit, duration);
+        IMLOGD1("[sendDtmf] duration[%d]", duration);
         ImsMediaSubType subtype = MEDIASUBTYPE_DTMF_PAYLOAD;
 
         // TODO(249734476): add implementation of continuous DTMF operation

@@ -28,16 +28,18 @@
 #include <ImsMediaTimer.h>
 #include <ImsMediaAudioUtil.h>
 #include <ImsMediaAudioPlayer.h>
+#include <AmrWbPlayout.h>
 #include <utils/Errors.h>
 
 #define AAUDIO_STATE_TIMEOUT_NANO (100 * 1000000L)
 #define DEFAULT_SAMPLING_RATE     (8000)
-#define CODEC_TIMEOUT_NANO        (100000)
+#define CODEC_TIMEOUT_US          (0)
 
 using namespace android;
 
 ImsMediaAudioPlayer::ImsMediaAudioPlayer()
 {
+    mWbDecoder = std::make_unique<AmrWbPlayout>();
     mAudioStream = nullptr;
     mCodec = nullptr;
     mFormat = nullptr;
@@ -136,6 +138,7 @@ bool ImsMediaAudioPlayer::Start()
         return false;
     }
 
+    mDecodedRate = mSamplingRate; mDecodedChannels = 1; mDecodedEncoding = 2;
     openAudioStream();
 
     if (mAudioStream == nullptr)
@@ -146,7 +149,7 @@ bool ImsMediaAudioPlayer::Start()
 
     IMLOGD1("[Start] Creating codec[%s]", kMimeType);
 
-    if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
+    if (mCodecType == kAudioCodecAmr)
     {
         mFormat = AMediaFormat_new();
         AMediaFormat_setString(mFormat, AMEDIAFORMAT_KEY_MIME, kMimeType);
@@ -177,64 +180,7 @@ bool ImsMediaAudioPlayer::Start()
         }
     }
 
-    aaudio_stream_state_t inputState = AAUDIO_STREAM_STATE_STARTING;
-    aaudio_stream_state_t nextState = AAUDIO_STREAM_STATE_UNINITIALIZED;
-    auto result = AAudioStream_requestStart(mAudioStream);
-
-    if (result != AAUDIO_OK)
-    {
-        IMLOGE1("[Start] Error start stream[%s]", AAudio_convertResultToText(result));
-        if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
-        {
-            AMediaCodec_delete(mCodec);
-            mCodec = nullptr;
-            AMediaFormat_delete(mFormat);
-            mFormat = nullptr;
-        }
-        return false;
-    }
-
-    // Use the same 10x timeout that ImsMediaAudioSource::Start uses on
-    // the capture side. On Samsung-RIL/Unisoc UMS512, an MO call's
-    // brief MODE_IN_CALL → MODE_IN_COMMUNICATION transition (Telecom
-    // races with the ConnectionService voip-flag handshake) leaves the
-    // SPRD AGDSP mid-scene-reload when this AAudio output stream is
-    // requested. The 1x = 100 ms wait reliably timed out on that path
-    // and led to RX silence for the whole call.
-    result = AAudioStream_waitForStateChange(
-            mAudioStream, inputState, &nextState, 10 * AAUDIO_STATE_TIMEOUT_NANO);
-
-    if (result == AAUDIO_ERROR_TIMEOUT)
-    {
-        // Timeout doesn't mean the stream failed; the request was
-        // accepted and the HAL is still completing the transition.
-        // Don't tear down mCodec — codec lifecycle is independent of
-        // the AAudio sink, and deleting it leaves onDataFrame()'s
-        // mCodec==nullptr early-return permanently active for this
-        // session. If the stream truly fails, errorCallback will fire
-        // AAUDIO_ERROR_DISCONNECTED and restartAudioStream() recovers.
-        IMLOGW1("[Start] waitForStateChange timed out, proceeding "
-                "(state=%s)",
-                AAudio_convertStreamStateToText(nextState));
-    }
-    else if (result != AAUDIO_OK)
-    {
-        IMLOGE1("[Start] Error start stream[%s]", AAudio_convertResultToText(result));
-        if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
-        {
-            AMediaCodec_delete(mCodec);
-            mCodec = nullptr;
-            AMediaFormat_delete(mFormat);
-            mFormat = nullptr;
-        }
-        return false;
-    }
-    else
-    {
-        IMLOGI1("[Start] start stream state[%s]", AAudio_convertStreamStateToText(nextState));
-    }
-
-    if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
+    if (mCodecType == kAudioCodecAmr)
     {
         media_status_t codecResult = AMediaCodec_start(mCodec);
         if (codecResult != AMEDIA_OK)
@@ -248,6 +194,9 @@ bool ImsMediaAudioPlayer::Start()
         }
     }
 
+    if (mCodecType == kAudioCodecAmrWb && !mWbDecoder->prepare()) return false;
+    resetPlayoutLocked();
+    mOutputStarted = false;
     IMLOGD0("[Start] exit");
     return true;
 }
@@ -256,6 +205,7 @@ void ImsMediaAudioPlayer::Stop()
 {
     IMLOGD0("[Stop] enter");
     std::lock_guard<std::mutex> guard(mMutex);
+    if (mDownlinkMeter) mDownlinkMeter->finish();
     if ((mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb) && (mCodec != nullptr))
     {
         AMediaCodec_stop(mCodec);
@@ -298,109 +248,125 @@ void ImsMediaAudioPlayer::Stop()
     IMLOGD0("[Stop] exit ");
 }
 
-bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType /*frameType*/,
+void ImsMediaAudioPlayer::resetPlayoutLocked()
+{
+    mWbDecoder->reset(); mPlayout.reset(); mReadyHead=0; mReadyCount=0;
+    mInputSerial=0; mMissedSlots=0; mLate=0; mInDtx=true;
+    for (auto& p : mReady) p.data.fill(0);
+    mCodecKinds.fill(AudioPlayout::Cng);
+    if (mCodec) AMediaCodec_flush(mCodec);
+    if (mDownlinkMeter) mDownlinkMeter->restart();
+}
+
+void ImsMediaAudioPlayer::ResetPlayout()
+{
+    std::lock_guard<std::mutex> guard(mMutex);
+    resetPlayoutLocked();
+}
+
+void ImsMediaAudioPlayer::NoteMissedSlots(uint32_t count) { mMissedSlots += count; }
+void ImsMediaAudioPlayer::NoteLate(uint32_t count) { mLate += count; }
+
+bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType frameType,
         bool /*hasNextFrame*/, uint8_t /*nextFrameByte*/)
 {
     std::lock_guard<std::mutex> guard(mMutex);
-
-    if (size == 0 || buffer == nullptr || mAudioStream == nullptr ||
-            AAudioStream_getState(mAudioStream) != AAUDIO_STREAM_STATE_STARTED)
-    {
-        return false;
-    }
-
-    if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
-    {
-        if (mCodec == nullptr)
-        {
-            return false;
+    if (!mAudioStream || (mSamplingRate != 8000 && mSamplingRate != 16000)) return false;
+    const size_t quantum = mSamplingRate / 50;
+    const bool qualityLost = frameType == SPEECH && buffer && size && !(buffer[0] & 4);
+    if (frameType == SID) mInDtx = true;
+    else if (frameType == SPEECH && buffer && size && !qualityLost) mInDtx = false;
+    AudioPlayout::Kind kind = frameType == SPEECH ? AudioPlayout::Decoded
+            : frameType == LOST || (frameType == NO_DATA && !mInDtx)
+                    ? AudioPlayout::Plc : AudioPlayout::Cng;
+    if ((qualityLost || frameType==LOST) && mInDtx) kind = AudioPlayout::Cng;
+    else if (qualityLost) kind = AudioPlayout::Plc;
+    const int16_t* decoded = nullptr;
+    if (mCodecType == kAudioCodecAmrWb) {
+        decoded = mWbDecoder->decode(buffer, size, frameType);
+        if (mWbDecoder->comfortNoise()) { kind = AudioPlayout::Cng; mInDtx = true; }
+    } else if (mCodecType == kAudioCodecAmr && mCodec) {
+        if (frameType == SPEECH || frameType == SID || (buffer && size)) decodeAmr(buffer,size,kind);
+        else {
+            uint8_t noData = 0x7c;
+            decodeAmr(&noData,1,kind);
         }
-        else
-        {
-            return decodeAmr(buffer, size);
+        while (frameType==SPEECH && mReadyCount && mReady[mReadyHead].kind==AudioPlayout::Cng) {
+            mReadyHead=(mReadyHead+1)%mReady.size();--mReadyCount;
+        }
+        while (mReadyCount && mReady[mReadyHead].serial+2 < mInputSerial) {
+            mReadyHead=(mReadyHead+1)%mReady.size(); --mReadyCount; ++mLate;
+        }
+        if (mReadyCount) {
+            decoded = mReady[mReadyHead].data.data(); kind = mReady[mReadyHead].kind;
         }
     }
-    else if (mCodecType == kAudioCodecEvs)
-    {
-        // TODO:Integration with libEVS is required.
-        return decodeEvs(buffer, size);
+    if (!decoded && kind == AudioPlayout::Decoded) kind = AudioPlayout::Plc;
+    if (!mOutputStarted) {
+        const int16_t* prime = mPlayout.render(nullptr,0,AudioPlayout::Cng,quantum);
+        // Queue a bounded target refill before enabling consumption. This is not burst replay.
+        int primed=0;
+        for (unsigned i=0; i<mPrimeSlots; ++i) {
+            int n=AAudioStream_write(mAudioStream,prime,quantum,0);
+            if (n<0) break;
+            primed += n;
+        }
+        if (mDownlinkMeter) mDownlinkMeter->primed(primed);
+        if (AAudioStream_requestStart(mAudioStream)!=AAUDIO_OK) return false;
+        mOutputStarted=true;
     }
-    return false;
+    const int16_t* pcm = mPlayout.render(decoded, decoded ? quantum : 0, kind, quantum);
+    if (mCodecType == kAudioCodecAmr && mReadyCount) {
+        mReadyHead=(mReadyHead+1)%mReady.size();--mReadyCount;
+    }
+    if (!pcm) return false;
+    if (mDownlinkMeter) {
+        mDownlinkMeter->pcm(pcm,quantum,mSamplingRate,1,AAudioStream_getSampleRate(mAudioStream),
+                            AAudioStream_getChannelCount(mAudioStream),AAudioStream_getDeviceId(mAudioStream));
+        mDownlinkMeter->slot(kind, mLate.exchange(0), qualityLost || frameType==LOST || (frameType==NO_DATA && !mInDtx), mMissedSlots.exchange(0));
+    }
+    // AAudio's timeout is nanoseconds. Total sink wait is bounded to 5 ms.
+    int written=AAudioStream_write(mAudioStream,pcm,quantum,5000000);
+    if (mDownlinkMeter) {
+        mDownlinkMeter->written(quantum,written,AAudioStream_getXRunCount(mAudioStream));
+        mDownlinkMeter->depth(mJitterTarget,mJitterDepth,
+                AAudioStream_getFramesWritten(mAudioStream)-AAudioStream_getFramesRead(mAudioStream));
+    }
+    return buffer && size && decoded && written==int(quantum);
 }
 
-bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size)
+bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size, AudioPlayout::Kind kind)
 {
-    auto index = AMediaCodec_dequeueInputBuffer(mCodec, CODEC_TIMEOUT_NANO);
-
-    if (index >= 0)
-    {
-        size_t bufferSize = 0;
-        uint8_t* inputBuffer = AMediaCodec_getInputBuffer(mCodec, index, &bufferSize);
-        if (inputBuffer != nullptr)
-        {
-            memcpy(inputBuffer, buffer, size);
-            IMLOGD_PACKET2(IM_PACKET_LOG_AUDIO,
-                    "[decodeAmr] queue input buffer index[%d], size[%d]", index, size);
-
-            auto err = AMediaCodec_queueInputBuffer(
-                    mCodec, index, 0, size, ImsMediaTimer::GetTimeInMicroSeconds(), 0);
-            if (err != AMEDIA_OK)
-            {
-                IMLOGE1("[decodeAmr] Unable to queue input buffers - err[%d]", err);
-            }
+    if (!buffer || !size) return false;
+    const uint64_t submitted = mInputSerial++; // slot clock advances even if the codec is full
+    auto index=AMediaCodec_dequeueInputBuffer(mCodec,CODEC_TIMEOUT_US);
+    if (index>=0) {
+        size_t capacity=0;auto input=AMediaCodec_getInputBuffer(mCodec,index,&capacity);
+        if (input && size<=capacity) {
+            std::memcpy(input, buffer, size);
+            mCodecKinds[submitted%mCodecKinds.size()] = kind;
+            AMediaCodec_queueInputBuffer(mCodec,index,0,size,submitted*20000,0);
+        } else { AMediaCodec_queueInputBuffer(mCodec,index,0,0,mInputSerial*20000,0); }
+    }
+    for (unsigned drain=0;drain<4;++drain) {
+        AMediaCodecBufferInfo info{};
+        index=AMediaCodec_dequeueOutputBuffer(mCodec,&info,CODEC_TIMEOUT_US);
+        if (index==AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+            if (mFormat) AMediaFormat_delete(mFormat);
+            mFormat=AMediaCodec_getOutputFormat(mCodec); continue;
         }
+        if (index<0) break;
+        size_t capacity=0;auto output=AMediaCodec_getOutputBuffer(mCodec,index,&capacity);
+        const size_t bytes=size_t(mSamplingRate/50)*sizeof(int16_t);
+        uint64_t serial=info.presentationTimeUs>=0 ? uint64_t(info.presentationTimeUs)/20000 : 0;
+        if (output && info.offset==0 && info.size==int(bytes) && bytes<=capacity &&
+                mReadyCount<mReady.size() && serial+2>=mInputSerial) {
+            auto& slot=mReady[(mReadyHead+mReadyCount)%mReady.size()];
+            std::memcpy(slot.data.data(),output,bytes);
+            slot.serial=serial; slot.kind=mCodecKinds[serial%mCodecKinds.size()];++mReadyCount;
+        } else { ++mLate; }
+        AMediaCodec_releaseOutputBuffer(mCodec,index,false);
     }
-    else
-    {
-        IMLOGE1("[decodeAmr] Unable to get input buffers - err[%d]", index);
-    }
-
-    AMediaCodecBufferInfo info;
-    index = AMediaCodec_dequeueOutputBuffer(mCodec, &info, CODEC_TIMEOUT_NANO);
-
-    if (index >= 0)
-    {
-        IMLOGD_PACKET5(IM_PACKET_LOG_AUDIO,
-                "[decodeAmr] index[%d], size[%d], offset[%d], time[%ld], flags[%d]", index,
-                info.size, info.offset, info.presentationTimeUs, info.flags);
-
-        if (info.size > 0)
-        {
-            size_t buffCapacity;
-            uint8_t* buf = AMediaCodec_getOutputBuffer(mCodec, index, &buffCapacity);
-            if (buf != nullptr && buffCapacity > 0)
-            {
-                memcpy(mBuffer, buf, info.size);
-                // call audio write
-                AAudioStream_write(mAudioStream, mBuffer, info.size / 2, 0);
-            }
-        }
-
-        AMediaCodec_releaseOutputBuffer(mCodec, index, false);
-    }
-    else if (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
-    {
-        IMLOGD0("[decodeAmr] output buffer changed");
-    }
-    else if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
-    {
-        if (mFormat != nullptr)
-        {
-            AMediaFormat_delete(mFormat);
-        }
-
-        mFormat = AMediaCodec_getOutputFormat(mCodec);
-        IMLOGD1("[decodeAmr] format changed, format[%s]", AMediaFormat_toString(mFormat));
-    }
-    else if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
-    {
-        IMLOGD0("[decodeAmr] no output buffer");
-    }
-    else
-    {
-        IMLOGD1("[decodeAmr] unexpected index[%d]", index);
-    }
-
     return true;
 }
 
@@ -458,6 +424,17 @@ void ImsMediaAudioPlayer::openAudioStream()
     // open stream
     result = AAudioStreamBuilder_openStream(builder, &mAudioStream);
     AAudioStreamBuilder_delete(builder);
+    if (result == AAUDIO_OK) {
+        const int quantum = mSamplingRate / 50;
+        const int frames = AAudioStream_setBufferSizeInFrames(mAudioStream,2*quantum);
+        if (frames < 2*quantum) {
+            AAudioStream_close(mAudioStream); mAudioStream=nullptr;
+            IMLOGE0("[openAudioStream] insufficient playout capacity"); return;
+        }
+        // Leave one whole slot free for the first normal write after requestStart.
+        mPrimeSlots = 1;
+        if (mDownlinkMeter) mDownlinkMeter->restart();
+    }
 
     if (result != AAUDIO_OK)
     {
@@ -491,26 +468,8 @@ void ImsMediaAudioPlayer::restartAudioStream()
         return;
     }
 
-    aaudio_stream_state_t inputState = AAUDIO_STREAM_STATE_STARTING;
-    aaudio_stream_state_t nextState = AAUDIO_STREAM_STATE_UNINITIALIZED;
-    aaudio_result_t result = AAudioStream_requestStart(mAudioStream);
-    if (result != AAUDIO_OK)
-    {
-        IMLOGE1("[restartAudioStream] Error start stream[%s]", AAudio_convertResultToText(result));
-        return;
-    }
-
-    result = AAudioStream_waitForStateChange(
-            mAudioStream, inputState, &nextState, 3 * AAUDIO_STATE_TIMEOUT_NANO);
-
-    if (result != AAUDIO_OK)
-    {
-        IMLOGE1("[restartAudioStream] Error start stream[%s]", AAudio_convertResultToText(result));
-        return;
-    }
-
-    IMLOGI1("[restartAudioStream] start stream state[%s]",
-            AAudio_convertStreamStateToText(nextState));
+    resetPlayoutLocked();
+    mOutputStarted=false;
 }
 
 void ImsMediaAudioPlayer::audioErrorCallback(

@@ -67,6 +67,11 @@ public class ImsMediaController extends Service {
             synchronized (mSessions) {
                 switch (sessionType) {
                     case ImsMediaSession.SESSION_TYPE_AUDIO:
+                        try {
+                            MediaDebugSettings.apply(ImsMediaController.this);
+                        } catch (RuntimeException | LinkageError exception) {
+                            MediaDebugSettings.disable();
+                        }
                         session = new AudioSession(sessionId,
                                 IImsAudioSessionCallback.Stub.asInterface(callback));
                         break;
