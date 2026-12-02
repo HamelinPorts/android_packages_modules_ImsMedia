@@ -31,6 +31,8 @@ class AudioSession : public BaseSession
 {
 public:
     AudioSession();
+    std::shared_ptr<AudioUplinkMeter> GetAudioUplinkMeter() override { return mUplinkMeter; }
+    std::shared_ptr<AudioDownlinkMeter> GetAudioDownlinkMeter() override { return mDownlinkMeter; }
     virtual ~AudioSession();
     virtual SessionState getState();
     virtual void onEvent(int32_t type, uint64_t param1, uint64_t param2);
@@ -137,6 +139,8 @@ public:
     bool deactivate();
 
 private:
+    const std::shared_ptr<AudioUplinkMeter> mUplinkMeter = std::make_shared<AudioUplinkMeter>();
+    const std::shared_ptr<AudioDownlinkMeter> mDownlinkMeter = std::make_shared<AudioDownlinkMeter>();
     std::list<AudioStreamGraphRtpTx*> mListGraphRtpTx;
     std::list<AudioStreamGraphRtpRx*> mListGraphRtpRx;
     std::list<AudioStreamGraphRtcp*> mListGraphRtcp;

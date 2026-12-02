@@ -108,7 +108,6 @@ void DtmfEncoderNode::OnDataFromFrontNode(ImsMediaSubType subtype, uint8_t* pDat
     if (duration != 0 && subtype == MEDIASUBTYPE_DTMF_PAYLOAD)
     {
         mStopDtmf = true;
-        IMLOGD1("[OnDataFromFrontNode] Send DTMF string %c", *pData);
         uint8_t nSignal;
         if (size == 0 || convertSignal(*pData, nSignal) == false)
         {
@@ -292,11 +291,10 @@ bool DtmfEncoderNode::convertSignal(uint8_t digit, uint8_t& signal)
         signal = 16;
     else
     {
-        IMLOGE1("[SendDTMF] Wrong DTMF Signal[%c]!", digit);
+        IMLOGE0("[SendDTMF] Invalid DTMF input");
         return false;
     }
 
-    IMLOGD1("[convertSignal] signal[%d]", signal);
 
     return true;
 }

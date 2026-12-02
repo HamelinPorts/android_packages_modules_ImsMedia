@@ -181,6 +181,8 @@ bool ImsMediaAudioSource::Start()
         IMLOGI1("[Start] start stream state[%s]", AAudio_convertStreamStateToText(nextState));
     }
 
+    if (mUplinkMeter) mUplinkMeter->inputStream(AAudioStream_getInputPreset(mAudioStream),
+            AAudioStream_getDeviceId(mAudioStream));
     // start audio read thread
     StartThread("ImsMediaAudioSource");
     return true;
@@ -292,6 +294,9 @@ void* ImsMediaAudioSource::run()
 
             if (readSize > 0)
             {
+                if (mUplinkMeter) {
+                    mUplinkMeter->pcm(buffer, readSize);
+                }
                 IMLOGD_PACKET1(IM_PACKET_LOG_AUDIO, "[run] nReadSize[%d]", readSize);
                 if (mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb)
                 {
@@ -433,6 +438,8 @@ void ImsMediaAudioSource::restartAudioStream()
         return;
     }
 
+    if (mUplinkMeter) mUplinkMeter->inputStream(AAudioStream_getInputPreset(mAudioStream),
+            AAudioStream_getDeviceId(mAudioStream));
     IMLOGI1("[restartAudioStream] start stream state[%s]",
             AAudio_convertStreamStateToText(nextState));
 }
@@ -580,6 +587,15 @@ void ImsMediaAudioSource::dequeueOutputBuffer()
             size_t buffCapacity;
             uint8_t* buf = AMediaCodec_getOutputBuffer(mCodec, index, &buffCapacity);
 
+            if (mUplinkMeter && buf && info.offset >= 0 && info.size >= 0
+                    && size_t(info.offset) <= buffCapacity
+                    && size_t(info.size) <= buffCapacity - size_t(info.offset)) {
+                mUplinkMeter->encoded(buf + info.offset, info.size,
+                        mCodecType == kAudioCodecAmrWb ? AudioUplinkMeter::AMR_WB
+                                : mCodecType == kAudioCodecAmr ? AudioUplinkMeter::AMR_NB
+                                : AudioUplinkMeter::UNSUPPORTED,
+                        (info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) != 0);
+            }
             if (mCallback != nullptr)
             {
                 mCallback->onDataFrame(buf, info.size, info.presentationTimeUs, info.flags);

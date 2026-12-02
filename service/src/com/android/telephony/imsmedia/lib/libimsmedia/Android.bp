@@ -43,6 +43,7 @@ cc_library_shared {
     ],
     static_libs: [
         "libimsmedia_audio",
+        "libstagefright_amrwbdec",
         "libimsmedia_config",
         "libimsmedia_core",
         "libimsmedia_protocol",
@@ -50,6 +51,7 @@ cc_library_shared {
     shared_libs: [
         "framework-permission-aidl-cpp",
         "libaaudio",
+        "libaudioclient",
         "libandroid",
         "libandroid_runtime",
         "libbinder",

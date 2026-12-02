@@ -22,6 +22,10 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 #include <mutex>
+#include <memory>
+#include <AudioDownlinkMeter.h>
+#include <AudioPlayout.h>
+class AmrWbPlayout;
 
 using android::sp;
 
@@ -45,6 +49,7 @@ public:
      * @param type kAudioCodecType defined in ImsMediaDefine.h
      */
     void SetCodec(int32_t type);
+    void SetDownlinkMeter(std::shared_ptr<AudioDownlinkMeter> meter) { mDownlinkMeter = meter; }
 
     /**
      * @brief Sets the evs bitrate converted from codec mode
@@ -126,6 +131,10 @@ public:
      *
      */
     void Stop();
+    void ResetPlayout();
+    void NoteMissedSlots(uint32_t count);
+    void NoteLate(uint32_t count);
+    void NoteJitter(uint32_t target,uint32_t queued) { mJitterTarget=target;mJitterDepth=queued; }
 
     /**
      * @brief decodeFrame sends encoded audio frame for decoding.
@@ -155,9 +164,24 @@ private:
     void openAudioStream();
     void restartAudioStream();
     static void audioErrorCallback(AAudioStream* stream, void* userData, aaudio_result_t error);
-    bool decodeAmr(uint8_t* buffer, uint32_t size);
+    bool decodeAmr(uint8_t* buffer, uint32_t size, AudioPlayout::Kind kind);
     bool decodeEvs(uint8_t* buffer, uint32_t size);
 
+    AudioPlayout mPlayout;
+    std::unique_ptr<AmrWbPlayout> mWbDecoder;
+    struct ReadyPcm { uint64_t serial=0; std::array<int16_t,320> data{}; AudioPlayout::Kind kind=AudioPlayout::Decoded; };
+    std::array<ReadyPcm,4> mReady{};
+    std::array<AudioPlayout::Kind,8> mCodecKinds{};
+    unsigned mReadyHead=0,mReadyCount=0;
+    uint64_t mInputSerial=0;
+    std::atomic<uint32_t> mMissedSlots{0},mLate{0};
+    uint32_t mJitterTarget=0,mJitterDepth=0;
+    unsigned mPrimeSlots=0;
+    bool mOutputStarted=false;
+    bool mInDtx=true;
+    void resetPlayoutLocked();
+    std::shared_ptr<AudioDownlinkMeter> mDownlinkMeter;
+    int32_t mDecodedRate = 0, mDecodedChannels = 1, mDecodedEncoding = 2;
     AAudioStream* mAudioStream;
     AMediaCodec* mCodec;
     AMediaFormat* mFormat;

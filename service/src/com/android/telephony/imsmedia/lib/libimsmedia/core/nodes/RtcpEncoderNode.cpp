@@ -15,6 +15,9 @@
  */
 
 #include <RtcpEncoderNode.h>
+#include <android/log.h>
+#include <AudioUplinkInputState.h>
+#include <AudioDownlinkOutputState.h>
 #include <ImsMediaTrace.h>
 #include <VideoConfig.h>
 
@@ -225,7 +228,18 @@ void RtcpEncoderNode::ProcessTimer()
     }
 
     mRtpSession->OnRtpStatsTimerExpired();
+    auto meter = mCallback ? mCallback->GetAudioUplinkMeter() : nullptr;
+    if (meter) {
+        SampleAudioUplinkInputState(*meter);
+        std::string line = meter->poll();
+        if (!line.empty()) IMLOGI1("%s", line.c_str());
+    }
 
+    auto downlink = mCallback ? mCallback->GetAudioDownlinkMeter() : nullptr;
+    if (downlink) {
+        std::string line = downlink->poll([](int port) { return ClassifyAudioDownlinkDevice(port); });
+        if (!line.empty()) __android_log_print(ANDROID_LOG_INFO, "IMS_DL_PATH", "%s", line.c_str());
+    }
     mRtcpXrCounter++;
 
     if (mRtcpXrBlockTypes != 0 && mRtcpInterval != 0 && mRtcpXrCounter % mRtcpInterval == 0)

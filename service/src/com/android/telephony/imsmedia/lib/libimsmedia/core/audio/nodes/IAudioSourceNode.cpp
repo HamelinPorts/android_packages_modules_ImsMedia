@@ -32,6 +32,7 @@ IAudioSourceNode::IAudioSourceNode(BaseSessionCallback* callback) :
 {
     std::unique_ptr<ImsMediaAudioSource> recoder(new ImsMediaAudioSource());
     mAudioSource = std::move(recoder);
+    if (callback) mAudioSource->SetUplinkMeter(callback->GetAudioUplinkMeter());
     mCodecType = 0;
     mCodecMode = 0;
     mRunningCodecMode = 0;
