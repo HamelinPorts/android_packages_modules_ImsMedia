@@ -89,6 +89,7 @@ kBaseNodeId RtpDecoderNode::GetNodeId()
 
 ImsMediaResult RtpDecoderNode::Start()
 {
+    mPlayoutEpoch.clear();
     IMLOGD1("[Start] type[%d]", mMediaType);
 
     if (mRtpPayloadTx == 0 || mRtpPayloadRx == 0)
@@ -430,16 +431,16 @@ void RtpDecoderNode::OnMediaDataInd(unsigned char* data, uint32_t datasize, uint
         return;
     }
 
-    // no need to change to timestamp to milliseconds unit in audio or text packet
-    if (mMediaType != IMS_MEDIA_VIDEO && mSamplingRate != 0)
-    {
-        timestamp = timestamp / (mSamplingRate);
+    bool resetEpoch = mReceivingSSRC != ssrc;
+    if (mMediaType == IMS_MEDIA_AUDIO &&
+            payloadType != mRtpRxDtmfPayload && payloadType != mRtpTxDtmfPayload) {
+        const auto action = mPlayoutEpoch.packet(ssrc, seq, timestamp, mArrivalTime, mSamplingRate);
+        if (action == RtpPlayoutEpoch::Drop) return;
+        resetEpoch = action == RtpPlayoutEpoch::Reset;
     }
-
-    if (mReceivingSSRC != ssrc)
-    {
-        IMLOGI3("[OnMediaDataInd] media[%d] SSRC changed, [%x] -> [%x]", mMediaType, mReceivingSSRC,
-                ssrc);
+    if (mMediaType != IMS_MEDIA_VIDEO && mSamplingRate != 0)
+        timestamp /= mSamplingRate;
+    if (resetEpoch) {
         mReceivingSSRC = ssrc;
         SendDataToRearNode(MEDIASUBTYPE_REFRESHED, nullptr, mReceivingSSRC, 0, 0, 0,
                 MEDIASUBTYPE_UNDEFINED, mArrivalTime);

@@ -23,8 +23,8 @@
 #include <algorithm>
 #include <mutex>
 
-#define AUDIO_JITTER_BUFFER_MIN_SIZE    (3)
-#define AUDIO_JITTER_BUFFER_MAX_SIZE    (9)
+#define AUDIO_JITTER_BUFFER_MIN_SIZE    (2)
+#define AUDIO_JITTER_BUFFER_MAX_SIZE    (4)
 #define AUDIO_JITTER_BUFFER_START_SIZE  (4)
 #define GET_SEQ_GAP(a, b)               ((uint16_t)(a) - (uint16_t)(b))
 #define JITTER_BUFFER_UPDATE_INTERVAL   (100)   // ms unit
@@ -61,7 +61,19 @@ AudioJitterBuffer::~AudioJitterBuffer()
 
 void AudioJitterBuffer::Reset()
 {
+    std::lock_guard<std::mutex> guard(mMutex);
+    while (mDataQueue.GetCount()) mDataQueue.Delete();
+    ResetState();
+}
+
+void AudioJitterBuffer::ResetState()
+{
     IMLOGD0("[Reset]");
+    if (mPreservedDtx) {
+        mPreservedDtx->deleteBuffer(); delete mPreservedDtx; mPreservedDtx=nullptr;
+    }
+    mPayloadCopy.resetEpoch();
+    mEpochPending = false;
     mLastPlayedSeqNum = 0;
     mLastPlayedTimestamp = 0;
     mFirstFrameReceived = false;
@@ -69,6 +81,10 @@ void AudioJitterBuffer::Reset()
     mDtxReceived = false;
     mWaiting = true;
     mUpdatedDelay = 0;
+    mCurrJitterBufferSize = mInitJitterBufferSize;
+    mNextJitterBufferSize = mInitJitterBufferSize;
+    mJitterAnalyzer.Reset();
+    mTimeStarted = 0;
     mCheckUpdateJitterPacketCnt = 0;
     mPreservedDtx = nullptr;
     mPrevGetTime = 0;
@@ -82,6 +98,10 @@ void AudioJitterBuffer::ClearBuffer()
     IMLOGD0("[ClearBuffer]");
     std::lock_guard<std::mutex> guard(mMutex);
     DataEntry* entry = nullptr;
+    mPayloadCopy.resetEpoch();
+    if (mPreservedDtx) {
+        mPreservedDtx->deleteBuffer(); delete mPreservedDtx; mPreservedDtx=nullptr;
+    }
 
     while (mDataQueue.Get(&entry))
     {
@@ -94,10 +114,20 @@ void AudioJitterBuffer::ClearBuffer()
     }
 }
 
+void AudioJitterBuffer::Delete()
+{
+    std::lock_guard<std::mutex> guard(mMutex);
+    DataEntry* entry = nullptr;
+    if (mDataQueue.Get(&entry) && mPayloadCopy.acknowledge(entry->nSeqNum,entry->nTimestamp))
+        mDataQueue.Delete();
+}
+
 void AudioJitterBuffer::SetJitterBufferSize(uint32_t nInit, uint32_t nMin, uint32_t nMax)
 {
     IMLOGD3("[SetJitterBufferSize] %d, %d, %d", nInit, nMin, nMax);
 
+    nMax=std::clamp(nMax,uint32_t(2),uint32_t(4));
+    nMin=std::clamp(nMin,uint32_t(2),nMax);
     if (nMin > 0)
     {
         mMinJitterBufferSize = nMin;
@@ -156,20 +186,25 @@ void AudioJitterBuffer::Add(ImsMediaSubType subtype, uint8_t* pbBuffer, uint32_t
     currEntry.arrivalTime = arrivalTime;
     currEntry.eDataType = nDataType;
 
+    std::lock_guard<std::mutex> guard(mMutex);
     if (subtype == MEDIASUBTYPE_REFRESHED)
     {
-        std::lock_guard<std::mutex> guard(mMutex);
+        // Flush the previous RTP epoch atomically with publishing the reset indication.
+        while (mDataQueue.GetCount()) mDataQueue.Delete();
+        if (mPreservedDtx) { mPreservedDtx->deleteBuffer(); delete mPreservedDtx; mPreservedDtx = nullptr; }
+        ResetState();
         mSsrc = nBufferSize;
         mTimeStarted = arrivalTime;
         mJitterAnalyzer.Reset();
         mCurrJitterBufferSize = mInitJitterBufferSize;
         mNextJitterBufferSize = mCurrJitterBufferSize;
-        mDataQueue.Add(&currEntry);
-
-        IMLOGI2("[Add] ssrc=%u, startTime=%d", mSsrc, mTimeStarted);
+        mEpochPending = true;
         return;
     }
 
+    // A player-only restart may keep the RTP receiver/SSRC. Prime from its first fresh packet too.
+    if (mWaiting && !mFirstFrameReceived && mDataQueue.GetCount()==0)
+        mTimeStarted = arrivalTime;
     if (currEntry.eDataType == MEDIASUBTYPE_AUDIO_SID)
     {
         mDtxReceived = true;
@@ -200,7 +235,6 @@ void AudioJitterBuffer::Add(ImsMediaSubType subtype, uint8_t* pbBuffer, uint32_t
     packet->timestamp = nTimestamp;
     mCallback->SendEvent(kCollectPacketInfo, kStreamRtpRx, reinterpret_cast<uint64_t>(packet));
 
-    std::lock_guard<std::mutex> guard(mMutex);
 
     IMLOGD_PACKET8(IM_PACKET_LOG_JITTER,
             "[Add] seq=%d, mark=%d, TS=%d, size=%d, jitter=%d, queue=%d, playingDiff=%d, "
@@ -278,25 +312,29 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
     bool bForceToPlay = false;
     mCheckUpdateJitterPacketCnt++;
 
-    if (mDataQueue.Get(&pEntry) && pEntry->subtype == MEDIASUBTYPE_REFRESHED)  // ssrc changed
-    {
-        Reset();
-        mDataQueue.Delete();  // delete indication frame of ssrc
-
-        if (!mWaiting && mDataQueue.Get(&pEntry))  // get next frame
-        {
-            mCurrPlayingTS = pEntry->nTimestamp;  // play directly
-            mWaiting = false;
-        }
+    if (mEpochPending) {
+        mEpochPending = false;
+        if (psubtype) *psubtype = MEDIASUBTYPE_REFRESHED;
+        if (ppData) *ppData = nullptr;
+        if (pnDataSize) *pnDataSize = 0;
+        if (pDataType) *pDataType = MEDIASUBTYPE_AUDIO_NODATA;
+        return true; // Control indication, not a queued media frame; caller must not DeleteData.
     }
+    const auto missing = [&]() {
+        if (pDataType) *pDataType = (mDtxPlayed || !mFirstFrameReceived || mWaiting)
+                ? MEDIASUBTYPE_AUDIO_NODATA : MEDIASUBTYPE_AUDIO_NORMAL;
+        return false;
+    };
 
     // increase delay
-    if (!mWaiting && mDtxPlayed && mUpdatedDelay > 0)
+    if (!mWaiting && mDtxPlayed && mUpdatedDelay > 0 &&
+            !(mDataQueue.Get(&pEntry) && pEntry->eDataType==MEDIASUBTYPE_AUDIO_NORMAL))
     {
         IMLOGD2("[Get] increase delay=%d, curTS=%d", mUpdatedDelay, mCurrPlayingTS);
-        mUpdatedDelay--;
-        mCurrJitterBufferSize++;
-        return false;
+        if (mCurrJitterBufferSize < mMaxJitterBufferSize) {
+            mUpdatedDelay--;mCurrJitterBufferSize++;return missing();
+        }
+        mUpdatedDelay=0;
     }
 
     // decrease delay
@@ -326,7 +364,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
         {
             IMLOGD1("[Get] increase delay by drop rate=%u", dropRate);
             mCurrPlayingTS -= FRAME_INTERVAL;
-            mCurrJitterBufferSize++;
+            if (mCurrJitterBufferSize < mMaxJitterBufferSize) mCurrJitterBufferSize++;
         }
 
         mListDropVoiceFrames.clear();
@@ -341,7 +379,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
             mCurrPlayingTS += FRAME_INTERVAL;
         }
 
-        return false;
+        return missing();
     }
     else if (mDataQueue.Get(&pEntry) && mWaiting)
     {
@@ -367,7 +405,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
                     "QueueCount=%u",
                     mTimeStarted, pEntry->nSeqNum, mCurrJitterBufferSize,
                     currentTime - pEntry->arrivalTime, GetCount());
-            return false;
+            return missing();
         }
         else
         {
@@ -402,7 +440,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
     }
     else
     {
-        Resync(MAX_QUEUE_SIZE);
+        Resync(mMaxJitterBufferSize);
     }
 
     // adjust the playing timestamp
@@ -418,7 +456,8 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
     // delete late arrival
     while (mDataQueue.Get(&pEntry) && !USHORT_TS_ROUND_COMPARE(pEntry->nTimestamp, mCurrPlayingTS))
     {
-        mDtxPlayed = (pEntry->eDataType == MEDIASUBTYPE_AUDIO_SID);
+        if (pEntry->eDataType != MEDIASUBTYPE_AUDIO_NODATA)
+            mDtxPlayed = (pEntry->eDataType == MEDIASUBTYPE_AUDIO_SID);
 
         // discard case that latest packet is about to cut by the jitter then update the
         // sequence number to avoid incorrect lost counting
@@ -435,6 +474,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
 
         if (mPreservedDtx != nullptr)
         {
+            mPreservedDtx->deleteBuffer();
             delete mPreservedDtx;
         }
 
@@ -474,8 +514,11 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
     {
         if (psubtype)
             *psubtype = pEntry->subtype;
+        uint8_t* owned = mPayloadCopy.borrow(pEntry->pbBuffer,pEntry->nBufferSize,
+                                             pEntry->nSeqNum,pEntry->nTimestamp);
+        if (!owned) { mDataQueue.Delete(); return missing(); }
         if (ppData)
-            *ppData = pEntry->pbBuffer;
+            *ppData = owned;
         if (pnDataSize)
             *pnDataSize = pEntry->nBufferSize;
         if (pnTimestamp)
@@ -487,7 +530,8 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
         if (pDataType)
             *pDataType = pEntry->eDataType;
 
-        mDtxPlayed = (pEntry->eDataType == MEDIASUBTYPE_AUDIO_SID);
+        if (pEntry->eDataType != MEDIASUBTYPE_AUDIO_NODATA)
+            mDtxPlayed = (pEntry->eDataType == MEDIASUBTYPE_AUDIO_SID);
 
         if (mFirstFrameReceived)
         {
@@ -509,6 +553,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
 
         if (mPreservedDtx != nullptr)
         {
+            mPreservedDtx->deleteBuffer();
             delete mPreservedDtx;
             mPreservedDtx = nullptr;
         }
@@ -522,6 +567,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
         {
             // push front the preserved dtx to the queue
             mDataQueue.InsertAt(0, mPreservedDtx);
+            mPreservedDtx->deleteBuffer();
             delete mPreservedDtx;
             mPreservedDtx = nullptr;
 
@@ -529,8 +575,11 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
 
             if (psubtype)
                 *psubtype = pEntry->subtype;
+            uint8_t* owned = mPayloadCopy.borrow(pEntry->pbBuffer,pEntry->nBufferSize,
+                                                 pEntry->nSeqNum,pEntry->nTimestamp);
+            if (!owned) { mDataQueue.Delete(); return missing(); }
             if (ppData)
-                *ppData = pEntry->pbBuffer;
+                *ppData = owned;
             if (pnDataSize)
                 *pnDataSize = pEntry->nBufferSize;
             if (pnTimestamp)
@@ -570,10 +619,10 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
                 mDtxPlayed, mCurrPlayingTS, currentTime);
 
         mCurrPlayingTS += FRAME_INTERVAL;
-        return false;
+        return missing();
     }
 
-    return false;
+    return missing();
 }
 
 double AudioJitterBuffer::GetMeanBufferSize()
@@ -787,9 +836,11 @@ void AudioJitterBuffer::SetAdditionalDelay(const int32_t delayMs)
         int32_t delayDiff = delayMs - mAdditionalDelay;
         mAdditionalDelay = delayMs;
 
-        int32_t newDelay = delayDiff / FRAME_INTERVAL;
-        mCurrPlayingTS -= newDelay * FRAME_INTERVAL;
-        mCurrJitterBufferSize += newDelay;
+        const int32_t wanted=int32_t(mCurrJitterBufferSize)+delayDiff/FRAME_INTERVAL;
+        const int32_t target=std::clamp(wanted,int32_t(mMinJitterBufferSize),int32_t(mMaxJitterBufferSize));
+        const int32_t change=target-int32_t(mCurrJitterBufferSize);
+        mCurrPlayingTS -= change*FRAME_INTERVAL;
+        mCurrJitterBufferSize=target;
         IMLOGD3("[SetAdditionalDelay] delay=%d, delayDiff=%d, curSize=%d", delayMs, delayDiff,
                 mCurrJitterBufferSize);
     }

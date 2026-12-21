@@ -26,8 +26,8 @@
 
 #define MAX_CODEC_EVS_AMR_IO_MODE 9
 #define JITTER_BUFFER_SIZE_INIT   3
-#define JITTER_BUFFER_SIZE_MIN    3
-#define JITTER_BUFFER_SIZE_MAX    11
+#define JITTER_BUFFER_SIZE_MIN    2
+#define JITTER_BUFFER_SIZE_MAX    4
 
 IAudioPlayerNode::IAudioPlayerNode(BaseSessionCallback* callback) :
         JitterBufferControlNode(callback, IMS_MEDIA_AUDIO)
@@ -60,7 +60,7 @@ ImsMediaResult IAudioPlayerNode::Start()
     if (mJitterBuffer)
     {
         mJitterBuffer->SetCodecType(mCodecType);
-        reinterpret_cast<AudioJitterBuffer*>(mJitterBuffer)
+        static_cast<AudioJitterBuffer*>(mJitterBuffer)
                 ->SetEvsRedundantFrameOffset(mEvsChannelAwOffset);
     }
 
@@ -89,7 +89,10 @@ ImsMediaResult IAudioPlayerNode::Start()
         }
         mAudioPlayer->SetCodecMode(mode);
 
-        mAudioPlayer->Start();
+        if (!mAudioPlayer->Start()) {
+            mAudioPlayer->Stop();
+            return RESULT_NOT_READY;
+        }
     }
     else
     {
@@ -318,7 +321,7 @@ void IAudioPlayerNode::AdjustDelay(const int32_t delayMs)
 {
     if (mJitterBuffer != nullptr)
     {
-        reinterpret_cast<AudioJitterBuffer*>(mJitterBuffer)->SetAdditionalDelay(delayMs);
+        static_cast<AudioJitterBuffer*>(mJitterBuffer)->SetAdditionalDelay(delayMs);
     }
 }
 
@@ -372,6 +375,8 @@ void* IAudioPlayerNode::run()
 #ifdef FILE_DUMP
             size > 0 ? std::fwrite(data, size, 1, file) : std::fwrite(&noDataHeader, 1, 1, file);
 #endif
+            const bool epoch = subtype == MEDIASUBTYPE_REFRESHED;
+            if (epoch) mAudioPlayer->ResetPlayout();
             lastPlayedSeq = seq;
             FrameType frameType = SPEECH;
 
@@ -406,9 +411,9 @@ void* IAudioPlayerNode::run()
                 }
             }
 
-            DeleteData();
+            if (!epoch) DeleteData();
         }
-        else if (isFirstFrameReceived)
+        else
         {
             uint8_t nextFrameByte = 0;
             bool hasNextFrame = false;
@@ -429,7 +434,8 @@ void* IAudioPlayerNode::run()
             else
             {
                 IMLOGD_PACKET0(IM_PACKET_LOG_AUDIO, "[run] no data");
-                mAudioPlayer->onDataFrame(nullptr, 0, NO_DATA, false, 0);
+                mAudioPlayer->onDataFrame(nullptr, 0,
+                        datatype == MEDIASUBTYPE_AUDIO_NORMAL ? LOST : NO_DATA, false, 0);
 
                 if (mCallback != nullptr)
                 {
@@ -446,10 +452,13 @@ void* IAudioPlayerNode::run()
         uint64_t nCurrTime = ImsMediaTimer::GetTimeInMicroSeconds();
         int64_t nTime = nNextTime - nCurrTime;
 
-        if (nTime < 0)
+        if (nTime <= -20000)
         {
-            continue;
+            const uint32_t missed = uint32_t((-nTime) / 20000);
+            nNextTime += uint64_t(missed) * 20000;
+            nTime = nNextTime - nCurrTime;
         }
+        if (nTime <= 0) continue;
 
         ImsMediaTimer::USleep(nTime);
     }

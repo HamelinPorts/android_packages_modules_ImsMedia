@@ -46,6 +46,18 @@ The commits we carry on top of upstream `android-16.0.0_r4`:
 * **`read the DTMF parcel fields in order`** — the digit and duration were
   read as two arguments of one call, whose evaluation order C++ leaves
   unspecified (GCC swaps them). Read them into locals first.
+* **`play audio in fixed 20 ms slots across RTP epochs`** — RTP epoch
+  detection (SSRC change, confirmed timestamp jump), an epoch-safe jitter
+  buffer bounded to 2..4 frames, in-process AMR-WB decoding through
+  OpenCORE, and a slot renderer for speech, concealment and bounded
+  comfort noise. The output buffer is sized from the stream's burst
+  (max of two slots and two bursts), and the stream is primed and started
+  on the first frame, so `Start()` no longer waits on it (this replaces
+  the player half of the `waitForStateChange` fix above).
+  Rebase note: `AmrWbPlayout.h` uses OpenCORE internal headers (`dtx.h`,
+  `e_pv_amrwbdec.h`) and `Decoder_State` fields from
+  `frameworks/av/media/module/codecs/amrwb/dec`; recheck it whenever
+  that decoder changes.
 
 Drop each commit once its fix lands upstream; when none is left, reset
 `lineage-23.2` to the upstream branch we want to track.

@@ -16,6 +16,7 @@
 
 #ifndef RTP_DECODER_NODE_H
 #define RTP_DECODER_NODE_H
+#include <RtpPlayoutEpoch.h>
 
 #include <BaseNode.h>
 #include <IRtpSession.h>
@@ -64,6 +65,7 @@ public:
     void SetInactivityTimerSec(const uint32_t time);
 
 private:
+    RtpPlayoutEpoch mPlayoutEpoch;
     void processDtmf(uint8_t* data);
     std::list<RtpHeaderExtension>* DecodeRtpHeaderExtension(
             const RtpHeaderExtensionInfo& extensionInfo);

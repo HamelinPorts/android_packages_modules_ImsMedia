@@ -22,6 +22,9 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 #include <mutex>
+#include <memory>
+#include <AudioPlayout.h>
+class AmrWbPlayout;
 
 using android::sp;
 
@@ -126,6 +129,7 @@ public:
      *
      */
     void Stop();
+    void ResetPlayout();
 
     /**
      * @brief decodeFrame sends encoded audio frame for decoding.
@@ -153,11 +157,24 @@ public:
 
 private:
     void openAudioStream();
+    bool configurePlayoutBuffer();
     void restartAudioStream();
     static void audioErrorCallback(AAudioStream* stream, void* userData, aaudio_result_t error);
-    bool decodeAmr(uint8_t* buffer, uint32_t size);
+    bool decodeAmr(uint8_t* buffer, uint32_t size, AudioPlayout::Kind kind);
     bool decodeEvs(uint8_t* buffer, uint32_t size);
 
+    AudioPlayout mPlayout;
+    std::unique_ptr<AmrWbPlayout> mWbDecoder;
+    struct ReadyPcm { uint64_t serial=0; std::array<int16_t,320> data{}; AudioPlayout::Kind kind=AudioPlayout::Decoded; };
+    std::array<ReadyPcm,4> mReady{};
+    std::array<AudioPlayout::Kind,8> mCodecKinds{};
+    unsigned mReadyHead=0,mReadyCount=0;
+    uint64_t mInputSerial=0;
+    unsigned mPrimeSlots=0;
+    uint32_t mStartFailures=0;
+    bool mOutputStarted=false;
+    bool mInDtx=true;
+    void resetPlayoutLocked();
     AAudioStream* mAudioStream;
     AMediaCodec* mCodec;
     AMediaFormat* mFormat;
