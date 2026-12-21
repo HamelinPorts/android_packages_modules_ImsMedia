@@ -312,7 +312,10 @@ void AudioManager::sendMessage(const int sessionId, const android::Parcel& parce
         break;
         case kAudioSendDtmf:
         {
-            EventParamDtmf* param = new EventParamDtmf(parcel.readByte(), parcel.readInt32());
+            // Parcel reads advance its cursor; argument evaluation order is unspecified.
+            const char digit = parcel.readByte();
+            const int32_t duration = parcel.readInt32();
+            EventParamDtmf* param = new EventParamDtmf(digit, duration);
             ImsMediaEventHandler::SendEvent(
                     "AUDIO_REQUEST_EVENT", nMsg, sessionId, reinterpret_cast<uint64_t>(param));
         }

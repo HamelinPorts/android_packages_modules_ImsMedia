@@ -43,6 +43,9 @@ The commits we carry on top of upstream `android-16.0.0_r4`:
 * **`keep DTMF digits out of the logs`** — the service and the native
   send/receive path logged the digit of every DTMF tone, which leaks PINs
   and IVR input into logcat. The lines keep the duration only.
+* **`read the DTMF parcel fields in order`** — the digit and duration were
+  read as two arguments of one call, whose evaluation order C++ leaves
+  unspecified (GCC swaps them). Read them into locals first.
 
 Drop each commit once its fix lands upstream; when none is left, reset
 `lineage-23.2` to the upstream branch we want to track.
