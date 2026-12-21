@@ -17,7 +17,7 @@ Upstream lives at:
 
 ## What we patch
 
-Four commits on top of upstream `android-16.0.0_r4`, all in `libimsmedia`:
+The commits we carry on top of upstream `android-16.0.0_r4`:
 
 * **`fix uplink AMR-WB on HALs whose burst != ptime`** — caps the AAudio
   capture read to one ptime frame (`mSamplingRate * mPtime / 1000`).
@@ -40,6 +40,9 @@ Four commits on top of upstream `android-16.0.0_r4`, all in `libimsmedia`:
   AudioFlinger's normal path and follow `setCommunicationDevice()`
   mid-call. No effect on devices without MMAP; defensive for those that
   enable it.
+* **`keep DTMF digits out of the logs`** — the service and the native
+  send/receive path logged the digit of every DTMF tone, which leaks PINs
+  and IVR input into logcat. The lines keep the duration only.
 
 Drop each commit once its fix lands upstream; when none is left, reset
 `lineage-23.2` to the upstream branch we want to track.

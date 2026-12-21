@@ -592,7 +592,7 @@ void RtpDecoderNode::processDtmf(uint8_t* data)
             mSamplingRate != 0 ? duration = ((duration << 8) | data[3]) / mSamplingRate
                                : 0;  // convert milliseconds
 
-            IMLOGD2("[processDtmf] dtmf received, digit[%d], duration[%d]", digit, duration);
+            IMLOGD1("[processDtmf] dtmf received, duration[%d]", duration);
 
             mCallback->SendEvent(kAudioDtmfReceivedInd, digit, duration);
             mDtmfEndBit = false;
