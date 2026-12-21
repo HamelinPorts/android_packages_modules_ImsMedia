@@ -33,6 +33,7 @@ IAudioPlayerNode::IAudioPlayerNode(BaseSessionCallback* callback) :
         JitterBufferControlNode(callback, IMS_MEDIA_AUDIO)
 {
     std::unique_ptr<ImsMediaAudioPlayer> track(new ImsMediaAudioPlayer());
+    if (callback) track->SetDownlinkMeter(callback->GetAudioDownlinkMeter());
     mAudioPlayer = std::move(track);
     mConfig = nullptr;
     mAnbrDownlinkMode = 0;
@@ -368,6 +369,9 @@ void* IAudioPlayerNode::run()
             break;
         }
 
+        uint32_t target=0,queued=0;
+        static_cast<AudioJitterBuffer*>(mJitterBuffer)->PlayoutState(target,queued);
+        mAudioPlayer->NoteJitter(target,queued);
         if (GetData(&subtype, &data, &size, &timestamp, &mark, &seq, &datatype, &currentTime))
         {
             IMLOGD_PACKET3(IM_PACKET_LOG_AUDIO, "[run] write buffer size[%u], TS[%u], datatype[%u]",
@@ -377,6 +381,7 @@ void* IAudioPlayerNode::run()
 #endif
             const bool epoch = subtype == MEDIASUBTYPE_REFRESHED;
             if (epoch) mAudioPlayer->ResetPlayout();
+            mAudioPlayer->NoteLate(static_cast<AudioJitterBuffer*>(mJitterBuffer)->TakeLate());
             lastPlayedSeq = seq;
             FrameType frameType = SPEECH;
 
@@ -434,6 +439,7 @@ void* IAudioPlayerNode::run()
             else
             {
                 IMLOGD_PACKET0(IM_PACKET_LOG_AUDIO, "[run] no data");
+                mAudioPlayer->NoteLate(static_cast<AudioJitterBuffer*>(mJitterBuffer)->TakeLate());
                 mAudioPlayer->onDataFrame(nullptr, 0,
                         datatype == MEDIASUBTYPE_AUDIO_NORMAL ? LOST : NO_DATA, false, 0);
 
@@ -455,6 +461,7 @@ void* IAudioPlayerNode::run()
         if (nTime <= -20000)
         {
             const uint32_t missed = uint32_t((-nTime) / 20000);
+            mAudioPlayer->NoteMissedSlots(missed);
             nNextTime += uint64_t(missed) * 20000;
             nTime = nNextTime - nCurrTime;
         }

@@ -285,12 +285,14 @@ int32_t ImsMediaSocket::SendTo(uint8_t* pData, uint32_t nDataSize)
     len = sendto(mSocketFd, reinterpret_cast<const char*>(pData), nDataSize, 0, pstSockAddr,
             nSockAddrLen);
 
+    int savedError = errno;
     if (len < 0)
     {
         IMLOGE4("[ImsMediaSocket:SendTo] FAILED len(%d), nDataSize(%d) failed (%d, %s)", len,
                 nDataSize, errno, strerror(errno));
     }
 
+    errno = savedError;
     return len;
 }
 

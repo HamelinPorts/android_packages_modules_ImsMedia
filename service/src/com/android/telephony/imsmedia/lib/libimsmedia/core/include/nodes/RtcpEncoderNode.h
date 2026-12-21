@@ -22,7 +22,11 @@
 #include <ImsMediaTimer.h>
 #include <ImsMediaVideoUtil.h>
 #include <ImsMediaBitWriter.h>
+#include <memory>
 #include <mutex>
+
+class AudioPolicySampler;
+class AudioDownlinkDeviceCache;
 
 #define BLOCK_LENGTH_STATISTICS   40
 #define BLOCK_LENGTH_VOIP_METRICS 36
@@ -88,6 +92,11 @@ public:
     bool SendRtcpXr(uint8_t* data, uint32_t size);
 
 private:
+    AudioPolicySampler& policySampler();
+
+    // Telemetry only; created on first use, so sessions without it start no thread.
+    std::unique_ptr<AudioPolicySampler> mPolicySampler;
+    std::unique_ptr<AudioDownlinkDeviceCache> mDownlinkDevice;
     IRtpSession* mRtpSession;
     RtpAddress mLocalAddress;
     RtpAddress mPeerAddress;

@@ -18,6 +18,8 @@
 #define IMSMEDIA_AUDIO_SOURCE_INCLUDED
 
 #include <ImsMediaDefine.h>
+#include <AudioUplinkMeter.h>
+#include <memory>
 #include <ImsMediaAudioDefine.h>
 #include <mutex>
 #include <IImsMediaThread.h>
@@ -35,6 +37,7 @@ class ImsMediaAudioSource : public IImsMediaThread
 {
 public:
     ImsMediaAudioSource();
+    void SetUplinkMeter(std::shared_ptr<AudioUplinkMeter> meter) { mUplinkMeter = meter; }
     virtual ~ImsMediaAudioSource();
 
     /**
@@ -141,6 +144,7 @@ public:
     virtual void* run();
 
 private:
+    std::shared_ptr<AudioUplinkMeter> mUplinkMeter;
     void openAudioStream();
     void restartAudioStream();
     bool startCodec();

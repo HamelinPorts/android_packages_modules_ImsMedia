@@ -189,6 +189,7 @@ class ImsMediaTrace
 public:
     static void IMLOGD_PACKET_ARG(IM_PACKET_LOG_TYPE type, const char* format, ...);
     static void IMSetLogMode(uint32_t mode);
+    static uint32_t IMGetLogMode();
     static void IMSetDebugLogMode(uint32_t mode);
     static uint32_t IMGetDebugLog();
     static void IMLOGD_ARG(const char* format, ...);

@@ -90,6 +90,8 @@ void RtcpDecoderNode::OnDataFromFrontNode(ImsMediaSubType subtype, uint8_t* pDat
             mMediaType, subtype, nDataSize, nTimeStamp, bMark, nSeqNum);
     if (mRtpSession != nullptr)
     {
+        auto meter = mCallback ? mCallback->GetAudioUplinkMeter() : nullptr;
+        if (meter) meter->rtcp(pData, nDataSize, false);
         mRtpSession->ProcRtcpPacket(pData, nDataSize);
     }
 }

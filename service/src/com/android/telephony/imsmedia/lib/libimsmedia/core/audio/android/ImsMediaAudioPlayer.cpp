@@ -205,6 +205,7 @@ void ImsMediaAudioPlayer::Stop()
 {
     IMLOGD0("[Stop] enter");
     std::lock_guard<std::mutex> guard(mMutex);
+    if (mDownlinkMeter) mDownlinkMeter->finish();
     if ((mCodecType == kAudioCodecAmr || mCodecType == kAudioCodecAmrWb) && (mCodec != nullptr))
     {
         AMediaCodec_stop(mCodec);
@@ -250,10 +251,11 @@ void ImsMediaAudioPlayer::Stop()
 void ImsMediaAudioPlayer::resetPlayoutLocked()
 {
     mWbDecoder->reset(); mPlayout.reset(); mReadyHead=0; mReadyCount=0;
-    mInputSerial=0; mInDtx=true;
+    mInputSerial=0; mMissedSlots=0; mLate=0; mInDtx=true;
     for (auto& p : mReady) p.data.fill(0);
     mCodecKinds.fill(AudioPlayout::Cng);
     if (mCodec) AMediaCodec_flush(mCodec);
+    if (mDownlinkMeter) mDownlinkMeter->restart();
 }
 
 void ImsMediaAudioPlayer::ResetPlayout()
@@ -261,6 +263,9 @@ void ImsMediaAudioPlayer::ResetPlayout()
     std::lock_guard<std::mutex> guard(mMutex);
     resetPlayoutLocked();
 }
+
+void ImsMediaAudioPlayer::NoteMissedSlots(uint32_t count) { mMissedSlots += count; }
+void ImsMediaAudioPlayer::NoteLate(uint32_t count) { mLate += count; }
 
 bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType frameType,
         bool /*hasNextFrame*/, uint8_t /*nextFrameByte*/)
@@ -290,7 +295,7 @@ bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType 
             mReadyHead=(mReadyHead+1)%mReady.size();--mReadyCount;
         }
         while (mReadyCount && mReady[mReadyHead].serial+2 < mInputSerial) {
-            mReadyHead=(mReadyHead+1)%mReady.size(); --mReadyCount;
+            mReadyHead=(mReadyHead+1)%mReady.size(); --mReadyCount; ++mLate;
         }
         if (mReadyCount) {
             decoded = mReady[mReadyHead].data.data(); kind = mReady[mReadyHead].kind;
@@ -300,9 +305,13 @@ bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType 
     if (!mOutputStarted) {
         const int16_t* prime = mPlayout.render(nullptr,0,AudioPlayout::Cng,quantum);
         // Queue a bounded target refill before enabling consumption. This is not burst replay.
+        int primed=0;
         for (unsigned i=0; i<mPrimeSlots; ++i) {
-            if (AAudioStream_write(mAudioStream,prime,quantum,0)<0) break;
+            int n=AAudioStream_write(mAudioStream,prime,quantum,0);
+            if (n<0) break;
+            primed += n;
         }
+        if (mDownlinkMeter) mDownlinkMeter->primed(primed);
         const aaudio_result_t started = AAudioStream_requestStart(mAudioStream);
         if (started != AAUDIO_OK) {
             // Retried on the next slot; log the first failure and then about every 5 s.
@@ -319,8 +328,18 @@ bool ImsMediaAudioPlayer::onDataFrame(uint8_t* buffer, uint32_t size, FrameType 
         mReadyHead=(mReadyHead+1)%mReady.size();--mReadyCount;
     }
     if (!pcm) return false;
+    if (mDownlinkMeter) {
+        mDownlinkMeter->pcm(pcm,quantum,mSamplingRate,1,AAudioStream_getSampleRate(mAudioStream),
+                            AAudioStream_getChannelCount(mAudioStream),AAudioStream_getDeviceId(mAudioStream));
+        mDownlinkMeter->slot(kind, mLate.exchange(0), qualityLost || frameType==LOST || (frameType==NO_DATA && !mInDtx), mMissedSlots.exchange(0));
+    }
     // AAudio's timeout is nanoseconds. Total sink wait is bounded to 5 ms.
     int written=AAudioStream_write(mAudioStream,pcm,quantum,5000000);
+    if (mDownlinkMeter) {
+        mDownlinkMeter->written(quantum,written,AAudioStream_getXRunCount(mAudioStream));
+        mDownlinkMeter->depth(mJitterTarget,mJitterDepth,
+                AAudioStream_getFramesWritten(mAudioStream)-AAudioStream_getFramesRead(mAudioStream));
+    }
     return buffer && size && decoded && written==int(quantum);
 }
 
@@ -353,7 +372,7 @@ bool ImsMediaAudioPlayer::decodeAmr(uint8_t* buffer, uint32_t size, AudioPlayout
             auto& slot=mReady[(mReadyHead+mReadyCount)%mReady.size()];
             std::memcpy(slot.data.data(),output,bytes);
             slot.serial=serial; slot.kind=mCodecKinds[serial%mCodecKinds.size()];++mReadyCount;
-        }
+        } else { ++mLate; }
         AMediaCodec_releaseOutputBuffer(mCodec,index,false);
     }
     return true;
@@ -426,6 +445,11 @@ void ImsMediaAudioPlayer::openAudioStream()
         AAudioStream_close(mAudioStream);
         mAudioStream = nullptr;
         return;
+    }
+
+    if (result == AAUDIO_OK && mDownlinkMeter)
+    {
+        mDownlinkMeter->restart();
     }
 
     if (result != AAUDIO_OK)

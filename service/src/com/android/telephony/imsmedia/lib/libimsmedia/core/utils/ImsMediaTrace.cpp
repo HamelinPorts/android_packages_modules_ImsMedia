@@ -84,6 +84,11 @@ void ImsMediaTrace::IMSetLogMode(uint mode)
     gLogMode = mode;
 }
 
+uint ImsMediaTrace::IMGetLogMode()
+{
+    return gLogMode;
+}
+
 void ImsMediaTrace::IMSetDebugLogMode(uint type)
 {
     gDebugLogMode = type;

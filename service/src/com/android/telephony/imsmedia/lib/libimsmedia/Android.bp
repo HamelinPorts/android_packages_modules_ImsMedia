@@ -51,6 +51,7 @@ cc_library_shared {
     shared_libs: [
         "framework-permission-aidl-cpp",
         "libaaudio",
+        "libaudioclient",
         "libandroid",
         "libandroid_runtime",
         "libbinder",

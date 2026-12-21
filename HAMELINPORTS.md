@@ -58,6 +58,13 @@ The commits we carry on top of upstream `android-16.0.0_r4`:
   `e_pv_amrwbdec.h`) and `Decoder_State` fields from
   `frameworks/av/media/module/codecs/amrwb/dec`; recheck it whenever
   that decoder changes.
+* **`add numeric uplink and downlink audio path meters`** — one numeric
+  `UL_PATH` line every 5 s and one `IMS_DL_PATH` line per second during a
+  call, counting what capture, encoder, socket, RTCP, jitter buffer,
+  decoder and sink did. No PCM, addresses, port IDs or SSRCs. Off unless
+  `persist.debug.imsmedia.telemetry` is `1` (settable on debuggable
+  builds only), and only at ImsMedia log level info or lower. Audio
+  policy queries run on their own worker, never on the RTCP timer.
 
 Drop each commit once its fix lands upstream; when none is left, reset
 `lineage-23.2` to the upstream branch we want to track.

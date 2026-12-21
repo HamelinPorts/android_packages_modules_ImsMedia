@@ -18,6 +18,9 @@
 #define BASE_SESSION_CALLBACK_H
 
 #include <ImsMediaDefine.h>
+#include <AudioUplinkMeter.h>
+#include <AudioDownlinkMeter.h>
+#include <memory>
 
 struct SessionCallbackParameter
 {
@@ -38,6 +41,8 @@ class BaseSessionCallback
 public:
     BaseSessionCallback() {}
     virtual ~BaseSessionCallback() {}
+    virtual std::shared_ptr<AudioUplinkMeter> GetAudioUplinkMeter() { return {}; }
+    virtual std::shared_ptr<AudioDownlinkMeter> GetAudioDownlinkMeter() { return {}; }
     virtual void SendEvent(int32_t type, uint64_t param1 = 0, uint64_t param2 = 0)
     {
         onEvent(type, param1, param2);

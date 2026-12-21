@@ -15,6 +15,9 @@
  */
 
 #include <RtcpEncoderNode.h>
+#include <android/log.h>
+#include <AudioUplinkInputState.h>
+#include <AudioDownlinkOutputState.h>
 #include <ImsMediaTrace.h>
 #include <VideoConfig.h>
 
@@ -226,12 +229,41 @@ void RtcpEncoderNode::ProcessTimer()
 
     mRtpSession->OnRtpStatsTimerExpired();
 
+    // Meters exist only when telemetry is enabled. Audio policy queries go to the worker, so
+    // this timer never waits on audioserver.
+    auto meter = mCallback ? mCallback->GetAudioUplinkMeter() : nullptr;
+    if (meter) {
+        policySampler().post(AudioPolicySampler::kSlotUplink,
+                [meter] { SampleAudioUplinkInputState(*meter); });
+        std::string line = meter->poll();
+        if (!line.empty()) IMLOGI1("%s", line.c_str());
+    }
+
+    auto downlink = mCallback ? mCallback->GetAudioDownlinkMeter() : nullptr;
+    if (downlink && ImsMediaTrace::IMGetLogMode() <= kLogEnableInfo) {
+        if (mDownlinkDevice == nullptr) mDownlinkDevice = std::make_unique<AudioDownlinkDeviceCache>();
+        AudioPolicySampler& sampler = policySampler();
+        std::string line = downlink->poll(
+                [this, &sampler](int port) { return mDownlinkDevice->lookup(port, sampler); });
+        if (!line.empty()) __android_log_print(ANDROID_LOG_INFO, "IMS_DL_PATH", "%s", line.c_str());
+    }
+
     mRtcpXrCounter++;
 
     if (mRtcpXrBlockTypes != 0 && mRtcpInterval != 0 && mRtcpXrCounter % mRtcpInterval == 0)
     {
         mCallback->SendEvent(kGetRtcpXrReportBlock, mRtcpXrBlockTypes);
     }
+}
+
+AudioPolicySampler& RtcpEncoderNode::policySampler()
+{
+    if (mPolicySampler == nullptr)
+    {
+        mPolicySampler = std::make_unique<AudioPolicySampler>();
+    }
+
+    return *mPolicySampler;
 }
 
 void RtcpEncoderNode::SetLocalAddress(const RtpAddress& address)

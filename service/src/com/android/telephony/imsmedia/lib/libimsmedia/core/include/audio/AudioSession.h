@@ -25,12 +25,15 @@
 #include <RtpConfig.h>
 #include <MediaQualityAnalyzer.h>
 #include <RtpHeaderExtension.h>
+#include <AudioTelemetry.h>
 #include <list>
 
 class AudioSession : public BaseSession
 {
 public:
     AudioSession();
+    std::shared_ptr<AudioUplinkMeter> GetAudioUplinkMeter() override { return mUplinkMeter; }
+    std::shared_ptr<AudioDownlinkMeter> GetAudioDownlinkMeter() override { return mDownlinkMeter; }
     virtual ~AudioSession();
     virtual SessionState getState();
     virtual void onEvent(int32_t type, uint64_t param1, uint64_t param2);
@@ -137,6 +140,12 @@ public:
     bool deactivate();
 
 private:
+    // Null when telemetry is off; every metering hook checks for that.
+    const bool mTelemetry = IsAudioTelemetryEnabled();
+    const std::shared_ptr<AudioUplinkMeter> mUplinkMeter =
+            mTelemetry ? std::make_shared<AudioUplinkMeter>() : nullptr;
+    const std::shared_ptr<AudioDownlinkMeter> mDownlinkMeter =
+            mTelemetry ? std::make_shared<AudioDownlinkMeter>() : nullptr;
     std::list<AudioStreamGraphRtpTx*> mListGraphRtpTx;
     std::list<AudioStreamGraphRtpRx*> mListGraphRtpRx;
     std::list<AudioStreamGraphRtcp*> mListGraphRtcp;

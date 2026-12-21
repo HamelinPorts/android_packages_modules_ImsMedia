@@ -18,6 +18,7 @@
 #define AUDIO_JITTER_BUFFER_INCLUDED
 
 #include <BaseJitterBuffer.h>
+#include <atomic>
 #include <AudioEpochPayload.h>
 #include <JitterNetworkAnalyser.h>
 
@@ -83,10 +84,14 @@ public:
      */
     void SetAdditionalDelay(const int32_t delayMs);
 
+    void PlayoutState(uint32_t& target,uint32_t& queued) { std::lock_guard<std::mutex> guard(mMutex);target=mCurrJitterBufferSize*20;queued=mDataQueue.GetCount(); }
+    uint32_t TakeLate() { return mLatePending.exchange(0); }
+
 private:
     void ResetState(); // mMutex held, or sole constructor owner
     AudioEpochPayload mPayloadCopy;
     bool mEpochPending = false;
+    std::atomic<uint32_t> mLatePending{0};
     void Resync(uint32_t spareFrames);
     void CountLostFrames(int32_t currentSeq, int32_t lastSeq);
     uint32_t GetDropVoiceRateInDuration(uint32_t duration, uint32_t currentTime);

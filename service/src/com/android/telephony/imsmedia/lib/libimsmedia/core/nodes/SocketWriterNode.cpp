@@ -17,6 +17,7 @@
 #include <SocketWriterNode.h>
 #include <ImsMediaTrace.h>
 #include <ImsMediaTimer.h>
+#include <cerrno>
 
 SocketWriterNode::SocketWriterNode(BaseSessionCallback* callback) :
         BaseNode(callback)
@@ -159,7 +160,19 @@ void SocketWriterNode::OnDataFromFrontNode(ImsMediaSubType subtype, uint8_t* pDa
         return;
     }
 
-    mSocket->SendTo(pData, nDataSize);
+    int result = mSocket->SendTo(pData, nDataSize);
+    int savedError = errno;
+    auto meter = mCallback ? mCallback->GetAudioUplinkMeter() : nullptr;
+    if (meter) {
+        if (mProtocolType == kProtocolRtp) {
+            int error = savedError == EAGAIN || savedError == EWOULDBLOCK ? 1
+                    : savedError == ENETUNREACH || savedError == EHOSTUNREACH ? 2
+                    : savedError == EACCES || savedError == EPERM ? 3 : 4;
+            meter->write(pData, nDataSize, result, error);
+        } else if (mProtocolType == kProtocolRtcp && result == int(nDataSize)) {
+            meter->rtcp(pData, nDataSize, true);
+        }
+    }
 }
 
 void SocketWriterNode::SetLocalFd(int fd)

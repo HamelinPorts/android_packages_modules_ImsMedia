@@ -23,6 +23,7 @@
 #include <media/NdkMediaFormat.h>
 #include <mutex>
 #include <memory>
+#include <AudioDownlinkMeter.h>
 #include <AudioPlayout.h>
 class AmrWbPlayout;
 
@@ -48,6 +49,7 @@ public:
      * @param type kAudioCodecType defined in ImsMediaDefine.h
      */
     void SetCodec(int32_t type);
+    void SetDownlinkMeter(std::shared_ptr<AudioDownlinkMeter> meter) { mDownlinkMeter = meter; }
 
     /**
      * @brief Sets the evs bitrate converted from codec mode
@@ -130,6 +132,9 @@ public:
      */
     void Stop();
     void ResetPlayout();
+    void NoteMissedSlots(uint32_t count);
+    void NoteLate(uint32_t count);
+    void NoteJitter(uint32_t target,uint32_t queued) { mJitterTarget=target;mJitterDepth=queued; }
 
     /**
      * @brief decodeFrame sends encoded audio frame for decoding.
@@ -170,11 +175,14 @@ private:
     std::array<AudioPlayout::Kind,8> mCodecKinds{};
     unsigned mReadyHead=0,mReadyCount=0;
     uint64_t mInputSerial=0;
+    std::atomic<uint32_t> mMissedSlots{0},mLate{0};
+    uint32_t mJitterTarget=0,mJitterDepth=0;
     unsigned mPrimeSlots=0;
     uint32_t mStartFailures=0;
     bool mOutputStarted=false;
     bool mInDtx=true;
     void resetPlayoutLocked();
+    std::shared_ptr<AudioDownlinkMeter> mDownlinkMeter;
     AAudioStream* mAudioStream;
     AMediaCodec* mCodec;
     AMediaFormat* mFormat;

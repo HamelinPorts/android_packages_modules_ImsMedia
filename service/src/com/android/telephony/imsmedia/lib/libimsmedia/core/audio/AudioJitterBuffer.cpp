@@ -74,6 +74,7 @@ void AudioJitterBuffer::ResetState()
     }
     mPayloadCopy.resetEpoch();
     mEpochPending = false;
+    mLatePending.store(0);
     mLastPlayedSeqNum = 0;
     mLastPlayedTimestamp = 0;
     mFirstFrameReceived = false;
@@ -487,6 +488,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
         else
         {
             CollectRxRtpStatus(pEntry->nSeqNum, kRtpStatusLate);
+            ++mLatePending;
             mListDropVoiceFrames.push_back(currentTime);
 
             // keep the list 3 times of the drop window
@@ -516,7 +518,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
             *psubtype = pEntry->subtype;
         uint8_t* owned = mPayloadCopy.borrow(pEntry->pbBuffer,pEntry->nBufferSize,
                                              pEntry->nSeqNum,pEntry->nTimestamp);
-        if (!owned) { mDataQueue.Delete(); return missing(); }
+        if (!owned) { ++mLatePending; mDataQueue.Delete(); return missing(); }
         if (ppData)
             *ppData = owned;
         if (pnDataSize)
@@ -577,7 +579,7 @@ bool AudioJitterBuffer::Get(ImsMediaSubType* psubtype, uint8_t** ppData, uint32_
                 *psubtype = pEntry->subtype;
             uint8_t* owned = mPayloadCopy.borrow(pEntry->pbBuffer,pEntry->nBufferSize,
                                                  pEntry->nSeqNum,pEntry->nTimestamp);
-            if (!owned) { mDataQueue.Delete(); return missing(); }
+            if (!owned) { ++mLatePending; mDataQueue.Delete(); return missing(); }
             if (ppData)
                 *ppData = owned;
             if (pnDataSize)
